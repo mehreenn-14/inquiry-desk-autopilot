@@ -1,46 +1,147 @@
 ﻿# Inquiry Desk Autopilot
 
-An automated inquiry intake, classification, safe-response, error-handling, and daily reporting system built with **n8n Cloud**, **Google Gemini**, **Google Sheets**, and **Gmail** for the fictional **Bright Path Tutors** academy (Islamabad, Pakistan).
+An automated customer inquiry intake, AI triage, policy-safe response, error-handling, and daily reporting system built with **n8n Cloud**, **Google Gemini**, **Google Sheets**, and **Gmail**—demonstrated using the fictional **Bright Path Tutors** academy (Islamabad, Pakistan).
+
+Inquiry Desk Autopilot combines LLM-powered classification across **English, Urdu, and Roman Urdu** with strict deterministic guardrails: the model classifies and extracts structured metadata, while customer replies are generated strictly from approved facts so the system can never hallucinate fees, discounts, timetables, seat counts, or guarantees.
 
 ---
 
-## What This Project Does
+## Key Capabilities
 
-Inquiry Desk Autopilot automates the full lifecycle of academy inquiries while enforcing strict AI safety guardrails and keeping uncertain cases, complaints, and high/critical urgency messages in human review:
-
-1. **Workflow 1 — Main Intake (`workflows/01-main-intake.json`)**
-   - Serves an accessible HTML inquiry form via `GET /webhook/bright-path-inquiry` (supporting English, Urdu, and Roman Urdu submissions, with a hidden honeypot spam trap).
-   - Accepts form submissions via `POST /webhook/bright-path-inquiry`.
-   - Normalizes and validates required fields (`name`, `email`, `message`), email format, optional explicit `category`, and honeypot spam signals.
-   - Screens for duplicates within a rolling 24-hour window per normalized sender email using a feature-aware duplicate detector (preserving numbers, dates, weekday order, negations, courses, polite wording, and flagging ambiguous/cross-language Roman Urdu overlap for human review rather than silently discarding).
-   - Classifies valid, non-duplicate inquiries with **Google Gemini (`gemini-3.5-flash-lite`)** using strict structured JSON output and untrusted-input prompt-injection guardrails.
-   - Validates AI output (`category`, `urgency` including `critical`, `confidence`, `needs_review`, `summary`, `subject`, `course`, `deadline`) and deterministically flags low-confidence, invalid, or prompt-injection attempts for human review.
-   - Sends deterministic, policy-safe replies grounded **only** in approved Bright Path Tutors facts (never allowing the LLM to invent discounts, refunds, timetables, seat counts, or guarantees).
-   - Logs spam without sending customer emails, escalates complaints and high/critical urgency inquiries to staff, and persists every record to Google Sheets (`Inquiries`).
-
-2. **Workflow 2 — Error Handler (`workflows/02-error-handler.json`)**
-   - Triggered automatically by n8n's `Error Trigger` when `01 - Bright Path - Main Intake` or `03 - Bright Path - Weekday Daily Digest` fails after bounded retries.
-   - Normalizes sparse or complete error payloads, extracts `inquiry_id` when available, assigns deterministic severity (`Critical`, `High`, `Medium`, `Low`), and redacts API keys/OAuth/Bearer tokens before logging.
-   - Appends structured error records to the `Errors` sheet and sends a staff failure email, using `onError: "continueRegularOutput"` on both external nodes and **no** self-assigned Error Workflow to prevent recursive error loops.
-
-3. **Workflow 3 — Weekday Daily Digest (`workflows/03-daily-digest.json`)**
-   - Scheduled Monday–Friday at **10:00 AM `Asia/Karachi`** (`0 10 * * 1-5` with workflow timezone `Asia/Karachi`).
-   - Computes the reporting window strictly after the last `Sent` digest in `Digest_Log` (exclusive start, inclusive end), so Monday's digest automatically includes weekend inquiries and failed digests never advance the checkpoint.
-   - Guards against duplicate reporting periods (`IF Should Send Digest`), separates `Spam` and `Failed` counts from eligible totals, lists open `High`/`Critical` urgent inquiries without exposing customer email PII, lists unresolved complaints and the human-review queue, calculates accurate average response times (`Not available` when none exist), delivers the digest via Gmail, and logs the completed run to `Digest_Log`.
+- **Hallucination-Proof Policy Guardrails** — Uses **Google Gemini (`gemini-3.5-flash-lite`)** with strict JSON schema output for classification only. Outbound replies are built deterministically from approved academy policies; questions about unverified details (timings, discounts, refunds, seat availability, unlisted courses) automatically escalate to staff.
+- **Human-in-the-Loop Escalation** — Complaints, `high`/`critical` urgency messages, low-confidence classifications (`< 0.70`), malformed AI output, and prompt-injection attempts are routed to `Awaiting review` with an immediate staff email alert.
+- **Feature-Aware Duplicate Detection** — Screens repeat submissions from the same sender within a rolling 24-hour window. Catches formatting, punctuation, and minor wording changes without suppressing genuinely distinct requests (changed numbers, dates, reversed weekdays, English/Roman Urdu negations, or different courses), and flags ambiguous cross-language overlap for human review.
+- **Multilingual Form & Spam Filtering** — Serves an accessible HTML intake form directly from an n8n webhook with a hidden honeypot trap plus AI spam classification. Spam is logged silently with zero customer replies or staff alerts.
+- **Non-Recursive Error Handling** — A dedicated Error Trigger workflow captures failures after bounded retries, assigns deterministic severity (`Critical` / `High` / `Medium` / `Low`), redacts API keys and OAuth/Bearer tokens, logs to Google Sheets, and notifies staff without risking recursive error loops.
+- **Checkpointed Weekday Reporting** — Delivers a Monday–Friday **10:00 AM (`Asia/Karachi`)** operational digest backed by a `Digest_Log` checkpoint (rolling weekend inquiries into Monday's report), separating `Spam` and `Failed` records, redacting customer email PII from urgent summaries, and guarding against duplicate runs.
+- **Credential-Free Local Test Harness** — Includes an in-memory n8n workflow simulator that executes the actual JavaScript nodes, expressions, and routing graph from `workflows/*.json` locally with Node.js—zero API keys or cloud accounts required.
 
 ---
 
-## Approved Fictional Academy Facts (Strictly Enforced)
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    User["Prospective Student / Parent"] -->|"GET / POST Form"| WF1["01 · Main Intake<br/>(24 nodes)"]
+    WF1 -->|"Classify JSON"| Gemini["Google Gemini<br/>(gemini-3.5-flash-lite)"]
+    WF1 -->|"Read / Append"| Sheets[("Google Sheets<br/>Inquiries · Errors · Digest_Log")]
+    WF1 -->|"Policy-Safe Reply / Staff Alert"| Gmail["Gmail"]
+
+    Schedule["Weekday 10:00 AM<br/>Asia/Karachi"] --> WF3["03 · Daily Digest<br/>(9 nodes)"]
+    WF3 <-->|"Read Inquiries & Checkpoint"| Sheets
+    WF3 -->|"Operational Digest"| Gmail
+
+    WF1 -. "Unhandled Failure" .-> WF2["02 · Error Handler<br/>(6 nodes)"]
+    WF3 -. "Unhandled Failure" .-> WF2
+    WF2 -->|"Redacted Error Log"| Sheets
+    WF2 -->|"Failure Alert"| Gmail
+```
+
+### Workflows at a Glance
+
+| Workflow | File | Nodes | Responsibility |
+|---|---|---:|---|
+| **01 · Main Intake** | [`workflows/01-main-intake.json`](workflows/01-main-intake.json) | 24 | Serves the HTML form (`GET /webhook/bright-path-inquiry`), validates `POST` submissions, traps honeypot spam, screens 24h duplicates, classifies via Gemini, enforces output & prompt-injection checks, sends policy-safe replies/staff alerts, and writes 21-column records to `Inquiries`. |
+| **02 · Error Handler** | [`workflows/02-error-handler.json`](workflows/02-error-handler.json) | 6 | Triggered automatically by n8n's Error Trigger on Main Intake or Daily Digest failures. Normalizes sparse payloads, extracts `inquiry_id`, redacts secrets, assigns deterministic severity, logs to `Errors`, and notifies staff with non-recursive fault isolation. |
+| **03 · Weekday Daily Digest** | [`workflows/03-daily-digest.json`](workflows/03-daily-digest.json) | 9 | Runs Mon–Fri at 10:00 AM `Asia/Karachi`. Computes strict `(last_sent, now]` windows from `Digest_Log`, prevents duplicate periods, aggregates eligible totals separately from `Spam`/`Failed`, reports open `High`/`Critical` items (PII-free), unresolved complaints, review queues, and average response time, then emails staff and updates `Digest_Log`. |
+
+---
+
+## Demo Domain & Enforced Policy Facts
+
+All automated replies are grounded strictly in the following fictional academy policy table:
 
 | Item | Approved Policy / Value |
 |---|---|
-| Academy | Bright Path Tutors (Islamabad, Pakistan) |
-| Mathematics Monthly Fee | **PKR 5,000** |
-| English Monthly Fee | **PKR 4,500** |
-| Physics Monthly Fee | **PKR 5,500** |
-| Chemistry Monthly Fee | **PKR 5,500** |
-| Admissions | Depends on available class capacity; a placement discussion may be arranged before enrolment |
-| Guardrails | No discounts, refund terms, timetables, seat counts, or admission guarantees may be invented |
+| **Academy** | Bright Path Tutors (Islamabad, Pakistan) |
+| **Mathematics** | **PKR 5,000** / month |
+| **English** | **PKR 4,500** / month |
+| **Physics** | **PKR 5,500** / month |
+| **Chemistry** | **PKR 5,500** / month |
+| **Admissions** | Subject to class capacity; a placement discussion may be arranged prior to enrolment |
+| **Hard Guardrails** | Never invent discounts, refund terms, class timetables, seat counts, unlisted course fees, or admission guarantees |
+
+---
+
+## Visual Walkthrough
+
+### Main Intake Workflow (24 Nodes)
+![Main Intake workflow in n8n Cloud](screenshots/01-main-intake-workflow.png)
+*End-to-end intake pipeline connecting webhook form rendering, validation, 24-hour duplicate screening, Gemini classification, deterministic reply routing, Gmail notifications, and Google Sheets persistence.*
+
+### Live Multilingual Inquiry Form
+![Live HTML inquiry form served by n8n Cloud](screenshots/07-inquiry-submission-form.png)
+*Accessible HTML inquiry form served directly from n8n (`GET /webhook/bright-path-inquiry`), supporting English, Urdu, and Roman Urdu submissions with a hidden honeypot field.*
+
+### Live Execution: Gemini Classification & Safe Routing
+![Live Main Intake execution through Gemini and Google Sheets](screenshots/09-live-intake-gemini-sheets-execution.png)
+*Live n8n Cloud execution of a spam inquiry: reads existing rows from Google Sheets, classifies with `gemini-3.5-flash-lite`, suppresses outbound email (`IF Customer Reply Required = FALSE`), and logs the record to `Inquiries`.*
+
+### Google Sheets Operational Tracker
+![Google Sheets Inquiries tab with live n8n-written rows](screenshots/11-gsheet-inquiries-tab.png)
+*The `Inquiries` tab showing the 21-column operational schema populated live by n8n Cloud.*
+
+<details>
+<summary><strong>More screenshots (Error Handler, Daily Digest, and routing columns)</strong></summary>
+
+#### Error Handler Workflow (6 Nodes) & Workflow Binding
+![Error Handler workflow in n8n Cloud](screenshots/02-error-handler-workflow.png)
+*Centralized Error Trigger pipeline with secret redaction, deterministic severity classification, and non-recursive error isolation.*
+
+![Error Workflow selection in Main Intake settings](screenshots/04-error-workflow-settings.png)
+*Main Intake workflow settings bound to `02 - Bright Path - Error Handler`.*
+
+#### Weekday Daily Digest Workflow (9 Nodes)
+![Daily Digest workflow in n8n Cloud](screenshots/03-daily-digest-workflow.png)
+*Scheduled Mon–Fri at 10:00 AM `Asia/Karachi` with `Digest_Log` checkpointing and duplicate-period protection.*
+
+#### Status, Routing & Duplicate Linkage Columns
+![Google Sheets Inquiries status and routing columns](screenshots/12-gsheet-inquiries-status-columns.png)
+*Columns N–U of `Inquiries` tracking `status`, `response_status`, `route_taken`, `duplicate_of`, and `error_details`.*
+
+For the complete 16-screenshot gallery, see [`screenshots/README.md`](screenshots/README.md).
+
+</details>
+
+---
+
+## Quick Start
+
+### 1. Run the Local Test Suite (No Credentials Required)
+
+**Prerequisite:** Node.js 18+
+
+All automated suites run locally against the actual workflow definitions in `workflows/*.json` using an in-memory simulator for Google Sheets, Gmail, and Gemini:
+
+```bash
+# End-to-end workflow test suite (68 tests across all 3 workflows)
+node testing/run-all-tests.js
+
+# Workflow JSON structural, expression, schema & secret-hygiene validator
+node testing/workflow-json-validator.js
+
+# Unit tests for validation, similarity & AI output schema (21 tests)
+node testing/mock-validator.js
+
+# Feature-aware duplicate detection suite (16 scenarios, D001–D016)
+node testing/duplicate-test-runner.js
+```
+
+Latest verified local test reports are available in [`testing/test-results.md`](testing/test-results.md), [`testing/test-results.json`](testing/test-results.json), and [`testing/test-cases.xlsx`](testing/test-cases.xlsx).
+
+### 2. Deploy to n8n Cloud
+
+Follow the quick import checklist and complete troubleshooting guide in [`documentation/setup-guide.md`](documentation/setup-guide.md):
+
+1. **Create the Google Sheet** — Import [`testing/google-sheets-template.xlsx`](testing/google-sheets-template.xlsx) into Google Sheets (or manually create the `Inquiries` [21 cols], `Errors` [13 cols], and `Digest_Log` [6 cols] tabs with exact headers).
+2. **Import the workflows** — Import all three JSON files from `workflows/` into n8n Cloud and save each workflow.
+3. **Configure credentials** — Create and attach three n8n credentials:
+   - **Google Sheets OAuth2 API**
+   - **Gmail OAuth2**
+   - **HTTP Query Auth** named `Gemini API Key` (query parameter `key`)
+4. **Set n8n Variables** — Configure `BPT_SPREADSHEET_ID` and `BPT_STAFF_EMAIL` (plus optional `BPT_INITIAL_DIGEST_START`) in **Settings → Variables** *(or paste them directly into the nodes on plans without `$vars`)*.
+5. **Bind the Error Workflow** — Publish `02 - Bright Path - Error Handler`, then select it under **Settings → Error Workflow** in both `01 - Bright Path - Main Intake` and `03 - Bright Path - Weekday Daily Digest` (never assign it to itself).
+6. **Verify & Activate** — Test with sample inputs from [`test-data/sample-inquiries.json`](test-data/sample-inquiries.json) before activating Main Intake and Daily Digest for live email delivery.
 
 ---
 
@@ -48,119 +149,49 @@ Inquiry Desk Autopilot automates the full lifecycle of academy inquiries while e
 
 ```text
 inquiry-desk-autopilot/
-├── README.md                              # Project overview and quick start
-├── README-IMPORT.md                       # Concise n8n Cloud import reference
+├── README.md                              # Project overview, architecture & quick start
 ├── workflows/
 │   ├── 01-main-intake.json                # Workflow 1: Main Intake (24 nodes)
 │   ├── 02-error-handler.json              # Workflow 2: Error Handler (6 nodes)
 │   └── 03-daily-digest.json               # Workflow 3: Weekday Daily Digest (9 nodes)
 ├── documentation/
-│   ├── architecture.md                    # System architecture & data schemas
-│   ├── setup-guide.md                     # Complete n8n Cloud setup, credentials & troubleshooting
-│   ├── workflow-1-main-intake.md          # Main Intake specification
+│   ├── architecture.md                    # System architecture, status lifecycle & schemas
+│   ├── setup-guide.md                     # Step-by-step n8n Cloud setup & troubleshooting
+│   ├── workflow-1-main-intake.md          # Main Intake node-by-node specification
 │   ├── workflow-2-error-handler.md        # Error Handler specification
 │   └── workflow-3-daily-digest.md         # Daily Digest specification
 ├── test-data/
-│   └── sample-inquiries.json              # 16 fictional sample inquiry records (T001–T016)
+│   └── sample-inquiries.json              # 16 fictional sample inquiry payloads (T001–T016)
 ├── testing/
-│   ├── run-all-tests.js                   # Master credential-independent test runner (68 tests)
-│   ├── workflow-simulator.js              # In-memory n8n execution engine running workflows/*.json
-│   ├── workflow-json-validator.js         # Structural, schema, expression & security validator
-│   ├── mock-validator.js                  # Unit tests for validation, similarity & AI schema (21 tests)
+│   ├── run-all-tests.js                   # Master end-to-end test runner (68 tests)
+│   ├── workflow-simulator.js              # In-memory n8n execution engine for workflows/*.json
+│   ├── workflow-json-validator.js         # JSON structure, expression & security validator
+│   ├── mock-validator.js                  # Unit tests for validation & AI schema (21 tests)
 │   ├── duplicate-detector.js              # Feature-aware duplicate detection module
-│   ├── duplicate-test-runner.js           # Expanded duplicate test runner (16 tests)
+│   ├── duplicate-test-runner.js           # Duplicate detection test runner (16 tests)
 │   ├── duplicate-test-spec.json           # Duplicate detection test specification (D001–D016)
-│   ├── duplicate-diagnostics.js           # Baseline diagnostics showing naive-Jaccard weaknesses
-│   ├── test-cases.xlsx                    # Submission test workbook with recorded results
+│   ├── duplicate-diagnostics.js           # Diagnostics comparing naive Jaccard vs. feature-aware matching
+│   ├── google-sheets-template.xlsx        # Ready-to-import Google Sheets workbook template
+│   ├── test-cases.xlsx                    # Test case matrix and recorded verification results
 │   ├── test-results.md                    # Latest automated test report (Markdown)
 │   ├── test-results.json                  # Latest automated test report (JSON)
-│   └── project-preparation.xlsx           # Original project preparation workbook (preserved)
+│   └── project-preparation.xlsx           # Initial domain & test-planning workbook
 └── screenshots/
-    └── README.md                          # Required screenshots checklist & Loom demo outline
+    └── README.md                          # Complete catalog of 16 n8n Cloud & Google Sheets screenshots
 ```
 
 ---
 
-## Running Credential-Independent Mock Tests
+## Documentation
 
-All automated tests run locally with **Node.js** and require **zero external credentials, API keys, or cloud accounts**. The workflow simulator executes the actual JavaScript nodes, expressions, retry limits, and connections directly from `workflows/*.json`.
-
-```bash
-# 1. Run complete end-to-end workflow test suite (68 tests across all 3 workflows)
-node testing/run-all-tests.js
-
-# 2. Run workflow JSON structural & security validator
-node testing/workflow-json-validator.js
-
-# 3. Run unit validation & AI schema checks (21 tests)
-node testing/mock-validator.js
-
-# 4. Run expanded duplicate detection tests (16 tests)
-node testing/duplicate-test-runner.js
-```
-
-Latest verified local test results are stored in `testing/test-results.md`, `testing/test-results.json`, and `testing/test-cases.xlsx`.
+- [`documentation/architecture.md`](documentation/architecture.md) — End-to-end architecture, classification taxonomy, status lifecycle, and Google Sheets schemas
+- [`documentation/setup-guide.md`](documentation/setup-guide.md) — Quick import checklist, full n8n Cloud deployment, credential setup, and troubleshooting guide
+- [`documentation/workflow-1-main-intake.md`](documentation/workflow-1-main-intake.md) · [`workflow-2-error-handler.md`](documentation/workflow-2-error-handler.md) · [`workflow-3-daily-digest.md`](documentation/workflow-3-daily-digest.md) — Detailed per-workflow specifications
 
 ---
 
-## Importing & Deploying to n8n Cloud
+## Design Trade-offs & Security
 
-See the full step-by-step instructions in [`documentation/setup-guide.md`](documentation/setup-guide.md) (and quick reference in [`README-IMPORT.md`](README-IMPORT.md)):
-
-1. Create/verify your Google Sheet with the exact headers for `Inquiries` (21 columns), `Errors` (13 columns), and `Digest_Log` (6 columns).
-2. Import all three JSON files from `workflows/` into n8n Cloud and **click Save on each workflow**.
-3. Create and select your three n8n credentials (**Google Sheets OAuth2**, **Gmail OAuth2**, and **HTTP Query Auth** named `Gemini API Key` with parameter `key`).
-4. Configure n8n Variables `BPT_SPREADSHEET_ID` and `BPT_STAFF_EMAIL` (or substitute them directly if your n8n Cloud plan does not include `$vars`).
-5. Save `02 - Bright Path - Error Handler`, refresh the browser tab if needed, then open **Settings → Error Workflow** inside both `01 - Bright Path - Main Intake` and `03 - Bright Path - Weekday Daily Digest` and select `02 - Bright Path - Error Handler`. Do **not** assign it to itself.
-6. Keep workflows **inactive** while executing manual verification tests; activate only when ready.
-
----
-
-## Visual Evidence (Live n8n Cloud & Google Sheets)
-
-All screenshots below are genuine captures from the integrated n8n Cloud workspace and dedicated Google Sheets workbook, with zero exposed credentials, API keys, or private email addresses. Full catalog in [`screenshots/README.md`](screenshots/README.md).
-
-### Main Intake Workflow (24 Nodes, 0 Warnings)
-![Main Intake workflow overview in n8n Cloud](screenshots/01-main-intake-workflow.png)
-*`01 - Bright Path - Main Intake` configured with Google Sheets, Gemini, and Gmail credentials, zero warning triangles, and linked to `02 - Bright Path - Error Handler` (kept unpublished during testing).*
-
-### Error Handler Workflow (6 Nodes, Published) & Error Workflow Binding
-![Error Handler workflow overview in n8n Cloud](screenshots/02-error-handler-workflow.png)
-*`02 - Bright Path - Error Handler` published with `Workflow Error Trigger`, secret redaction, deterministic severity classification, and non-recursive `continueRegularOutput` protection.*
-
-![Error Workflow selection in Main Intake settings](screenshots/04-error-workflow-settings.png)
-*Main Intake workflow settings confirming `02 - Bright Path - Error Handler` selected as the Error Workflow.*
-
-### Weekday Daily Digest Workflow (9 Nodes, 0 Warnings)
-![Daily Digest workflow overview in n8n Cloud](screenshots/03-daily-digest-workflow.png)
-*`03 - Bright Path - Weekday Daily Digest` scheduled Monday–Friday at 10:00 AM `Asia/Karachi`, with `executeOnce` on `Read Digest Log` and duplicate-period guard (`IF Should Send Digest`).*
-
-### Live HTML Inquiry Form & Live Integration Execution
-![Live HTML Inquiry Form served by n8n Cloud](screenshots/07-inquiry-submission-form.png)
-*Bright Path Tutors HTML inquiry form rendered live from n8n Cloud (`GET /webhook-test/bright-path-inquiry`), supporting English, Urdu, and Roman Urdu submissions with a hidden honeypot trap.*
-
-![Live Main Intake execution through Gemini and Google Sheets](screenshots/09-live-intake-gemini-sheets-execution.png)
-*Live n8n Cloud execution of fictional Spam test case (`T006`): `Read Existing Inquiries` (Sheets read) → `Classify with Gemini` (`gemini-3.5-flash-lite`) → `IF Customer Reply Required` (FALSE — 0 emails sent) → `Append Final Inquiry Record` (Sheets write).*
-
-### Integrated Google Sheets Workbook (`Inquiry Desk Autopilot — Bright Path Tutors`)
-![Google Sheets Inquiries tab with live n8n-written rows](screenshots/11-gsheet-inquiries-tab.png)
-*Live `Inquiries` tab showing the 21-column schema, two historical fictional baseline rows, and three live rows written by n8n Cloud (`Spam`, `Duplicate`, and `Incomplete`).*
-
-![Google Sheets Inquiries status and routing columns](screenshots/12-gsheet-inquiries-status-columns.png)
-*Columns N–U of `Inquiries` confirming live `Spam` routing, `Duplicate` linked via `duplicate_of`, and `Incomplete` validation details.*
-
----
-
-## Current Status & Known Limitations
-
-- **Verified via Automated Credential-Independent Tests**: 68/68 end-to-end simulated workflow tests (`testing/run-all-tests.js`), 21/21 unit tests (`testing/mock-validator.js`), and 16/16 duplicate detection tests (`testing/duplicate-test-runner.js`) pass locally against `workflows/*.json`.
-- **Verified Live in n8n Cloud & Dedicated Google Account (Zero Unauthorized Emails Sent)**:
-  - Dedicated Google Sheet **"Inquiry Desk Autopilot — Bright Path Tutors"** configured with all 5 tabs (`Inquiries`, `Digest_Log`, `Academy_Info`, `Test_Cases`, `Errors`).
-  - All 3 n8n credentials connected (`Google Sheets OAuth2`, `Gmail OAuth2`, `Query Auth` for Gemini API key) and both global variables set (`BPT_SPREADSHEET_ID`, `BPT_STAFF_EMAIL`), clearing all warning triangles across all 39 nodes.
-  - `02 - Bright Path - Error Handler` published and bound as Error Workflow for both Main Intake and Daily Digest.
-  - Live executions verified with **0 emails sent**: `GET Inquiry Form` (`200 OK`), `POST` Spam (`T006` — live Sheets read + live `gemini-3.5-flash-lite` + live Sheets write), `POST` Duplicate (`T006` repeat — linked via `duplicate_of`), `POST` Incomplete (`T009` — validation gate), and `Calculate Digest from Live Sheet Data` on real sheet rows.
-- **Pending Explicit User Authorization**:
-  - Live Gmail outbound email delivery tests (customer replies, staff alerts, error emails, and daily digest email) were intentionally not triggered so no external emails are sent without explicit approval.
-  - Production activation/publishing of `01 - Bright Path - Main Intake` and `03 - Bright Path - Weekday Daily Digest` awaits explicit user approval.
-- **Google Sheets Concurrency**: Google Sheets is a lightweight capstone tracker, not a transactional database. Simultaneous duplicate submissions arriving within the same second can still race before the first write completes.
-- **No Secrets Committed**: All exported JSON files, scripts, docs, and screenshots contain zero credential IDs, API keys, OAuth tokens, or private personal emails.
+- **Zero Embedded Secrets**: All workflow JSON exports, scripts, documentation, and screenshots contain no credential IDs, API keys, OAuth tokens, or personal email addresses. Runtime error logs automatically redact keys and bearer tokens before persistence or notification.
+- **Google Sheets Concurrency**: Google Sheets is ideal for lightweight, transparent operational tracking, but it is not a transactional database. Simultaneous duplicate submissions arriving within the same second can race before the first write completes. High-concurrency deployments should replace the Sheets read/write nodes with a relational database or Redis-backed deduplication store.
+- **Safe-by-Default Exports**: Workflows are exported inactive so anyone importing the repository can connect credentials and run dry tests before enabling live Gmail replies or scheduled digests.
