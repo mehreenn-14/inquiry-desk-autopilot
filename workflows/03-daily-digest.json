@@ -1,0 +1,405 @@
+{
+  "name": "03 - Bright Path - Weekday Daily Digest",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 10 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "weekday-10am",
+      "name": "Weekday 10 AM Asia Karachi",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $vars.BPT_SPREADSHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Inquiries",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": []
+        },
+        "options": {
+          "returnAll": true
+        }
+      },
+      "id": "read-inquiries-digest",
+      "name": "Read Inquiries for Digest",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        460,
+        220
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "name": "Google Sheets account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $vars.BPT_SPREADSHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Digest_Log",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": []
+        },
+        "options": {
+          "returnAll": true
+        }
+      },
+      "id": "read-digest-log",
+      "name": "Read Digest Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        460,
+        400
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "name": "Google Sheets account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const inquiries = $('Read Inquiries for Digest').all()\n  .map(i => i.json)\n  .filter(r => r && typeof r === 'object' && (r.inquiry_id || r.submitted_at));\n\nconst logs = $('Read Digest Log').all()\n  .map(i => i.json)\n  .filter(r => r && typeof r === 'object' && (r.digest_id || r.status || r.period_end || r.sent_at));\n\nconst now = new Date();\nconst endMs = now.getTime();\n\n// Advance checkpoint ONLY from successful ('Sent') digests; failed digests never advance checkpoint\nconst successfulLogs = logs\n  .filter(r => String(r.status || '').trim().toLowerCase() === 'sent')\n  .map(r => ({\n    row: r,\n    periodStartMs: Date.parse(r.period_start || ''),\n    periodEndMs: Date.parse(r.period_end || r.sent_at || '')\n  }))\n  .filter(x => Number.isFinite(x.periodEndMs))\n  .sort((a, b) => b.periodEndMs - a.periodEndMs);\n\nconst initialConfiguredStart = typeof $vars !== 'undefined' && $vars.BPT_INITIAL_DIGEST_START\n  ? Date.parse($vars.BPT_INITIAL_DIGEST_START)\n  : NaN;\n\nlet startMs;\nlet periodSource;\nif (successfulLogs.length > 0) {\n  startMs = successfulLogs[0].periodEndMs;\n  periodSource = 'previous_successful_digest';\n} else if (Number.isFinite(initialConfiguredStart) && initialConfiguredStart < endMs) {\n  startMs = initialConfiguredStart;\n  periodSource = 'configured_initial_start';\n} else {\n  startMs = endMs - 24 * 60 * 60 * 1000;\n  periodSource = 'default_24h_initial_window';\n}\n\nconst start = new Date(startMs);\nconst periodStartIso = start.toISOString();\nconst periodEndIso = now.toISOString();\n\n// Duplicate reporting period protection\nconst duplicateLog = successfulLogs.find(x =>\n  x.periodEndMs >= endMs ||\n  (Number.isFinite(x.periodStartMs) && x.periodStartMs === startMs && Math.abs(x.periodEndMs - endMs) < 60000) ||\n  (endMs - startMs < 60000)\n);\n\nif (duplicateLog || endMs <= startMs) {\n  return [{\n    json: {\n      should_send: false,\n      skip_reason: 'Duplicate or already-covered reporting period detected; digest skipped to prevent duplicate delivery.',\n      digest_id: `DIG-SKIP-${periodEndIso.replace(/[-:.TZ]/g, '').slice(0, 14)}`,\n      period_start: periodStartIso,\n      period_end: periodEndIso,\n      status: 'Skipped',\n      notes: 'Duplicate reporting period prevented.'\n    }\n  }];\n}\n\n// Strict boundary: (startMs, endMs] — exclusive start, inclusive end to prevent double-counting\nconst inPeriod = inquiries.filter(r => {\n  const t = Date.parse(r.submitted_at || '');\n  return Number.isFinite(t) && t > startMs && t <= endMs;\n});\n\nconst EXCLUDED_TERMINAL = ['Incomplete', 'Duplicate'];\nconst spamInPeriod = inPeriod.filter(r =>\n  String(r.status || '').trim() === 'Spam' || String(r.category || '').trim().toLowerCase() === 'spam'\n);\nconst failedInPeriod = inPeriod.filter(r => String(r.status || '').trim() === 'Failed');\n\nconst eligible = inPeriod.filter(r => {\n  const st = String(r.status || '').trim();\n  const cat = String(r.category || '').trim().toLowerCase();\n  return !EXCLUDED_TERMINAL.includes(st) && st !== 'Spam' && st !== 'Failed' && cat !== 'spam';\n});\n\nconst ordinaryCategories = ['admission', 'fees', 'complaint', 'partnership', 'other'];\nconst counts = Object.fromEntries(\n  ordinaryCategories.map(c => [\n    c,\n    eligible.filter(r => String(r.category || 'other').trim().toLowerCase() === c).length\n  ])\n);\ncounts.spam = spamInPeriod.length;\ncounts.failed = failedInPeriod.length;\n\nconst isOpenOperational = r => {\n  const st = String(r.status || '').trim();\n  const cat = String(r.category || '').trim().toLowerCase();\n  return st !== 'Resolved' && st !== 'Spam' && st !== 'Duplicate' && st !== 'Incomplete' && cat !== 'spam';\n};\n\n// Open urgent inquiries: High OR Critical urgency, not resolved/excluded\nconst unresolvedUrgent = inPeriod.filter(r => {\n  const urg = String(r.urgency || '').trim().toLowerCase();\n  return (urg === 'high' || urg === 'critical') && isOpenOperational(r);\n});\n\n// Unresolved complaints\nconst unresolvedComplaints = inPeriod.filter(r =>\n  String(r.category || '').trim().toLowerCase() === 'complaint' && isOpenOperational(r)\n);\n\n// Human review queue\nconst reviewQueue = inPeriod.filter(r =>\n  (String(r.status || '').trim() === 'Awaiting review' || r.needs_review === true || String(r.needs_review).toLowerCase() === 'true')\n  && isOpenOperational(r)\n);\n\n// Average response time: ONLY eligible inquiries with response_status === 'Sent' and valid timestamps\nconst responseMinutesList = [];\nfor (const r of eligible) {\n  if (String(r.response_status || '').trim().toLowerCase() !== 'sent') continue;\n  const subMs = Date.parse(r.submitted_at || '');\n  const respMs = Date.parse(r.response_sent_at || '');\n  if (Number.isFinite(subMs) && Number.isFinite(respMs) && respMs >= subMs) {\n    responseMinutesList.push((respMs - subMs) / 60000);\n  } else if (\n    r.response_minutes !== '' &&\n    r.response_minutes !== null &&\n    r.response_minutes !== undefined &&\n    Number.isFinite(Number(r.response_minutes)) &&\n    Number(r.response_minutes) >= 0\n  ) {\n    responseMinutesList.push(Number(r.response_minutes));\n  }\n}\n\nconst avgResponseMinutes = responseMinutesList.length > 0\n  ? Math.round((responseMinutesList.reduce((a, b) => a + b, 0) / responseMinutesList.length) * 10) / 10\n  : null;\n\nconst fmt = d => d.toLocaleString('en-PK', { timeZone: 'Asia/Karachi', dateStyle: 'medium', timeStyle: 'short' });\nconst digestId = `DIG-${periodEndIso.replace(/[-:.TZ]/g, '').slice(0, 14)}`;\n\n// Concise, actionable report avoiding unnecessary customer PII\nconst lines = [\n  'Bright Path Tutors — Weekday Inquiry Digest',\n  `Reporting period (Asia/Karachi): ${fmt(start)} to ${fmt(now)}`,\n  `Total eligible inquiries (excl. spam, duplicates, incomplete, failed): ${eligible.length}`,\n  '',\n  'CATEGORY BREAKDOWN:',\n  `- Admission: ${counts.admission}`,\n  `- Fees: ${counts.fees}`,\n  `- Complaint: ${counts.complaint}`,\n  `- Partnership: ${counts.partnership}`,\n  `- Other: ${counts.other}`,\n  `- Spam (excluded from total): ${counts.spam}`,\n  `- Failed (reported separately): ${counts.failed}`,\n  '',\n  `Open urgent inquiries (High/Critical): ${unresolvedUrgent.length}`,\n  `Unresolved complaints: ${unresolvedComplaints.length}`,\n  `Awaiting human review: ${reviewQueue.length}`,\n  `Average first-response time: ${avgResponseMinutes === null ? 'Not available' : avgResponseMinutes + ' minutes'}`,\n  '',\n  'OPEN URGENT INQUIRIES:',\n  ...(unresolvedUrgent.length\n    ? unresolvedUrgent.map(r => `• ${r.inquiry_id} | ${r.category} | ${r.urgency} | ${r.submitted_at} | ${r.status}`)\n    : ['None']),\n  '',\n  'UNRESOLVED COMPLAINTS:',\n  ...(unresolvedComplaints.length\n    ? unresolvedComplaints.map(r => `• ${r.inquiry_id} | ${r.status}`)\n    : ['None']),\n  '',\n  'HUMAN REVIEW QUEUE:',\n  ...(reviewQueue.length\n    ? reviewQueue.map(r => `• ${r.inquiry_id} | ${r.category} | ${r.review_reason || 'Review required'}`)\n    : ['None'])\n];\n\nif (failedInPeriod.length > 0) {\n  lines.push('', 'FAILED INQUIRIES IN PERIOD:');\n  for (const r of failedInPeriod) {\n    lines.push(`• ${r.inquiry_id} | ${r.submitted_at} | ${r.error_details || 'Check Errors log'}`);\n  }\n}\n\nreturn [{\n  json: {\n    should_send: true,\n    digest_id: digestId,\n    period_start: periodStartIso,\n    period_end: periodEndIso,\n    period_source: periodSource,\n    sent_at: '',\n    status: 'Pending',\n    notes: `Eligible: ${eligible.length}; Spam: ${counts.spam}; Failed: ${counts.failed}; Urgent open: ${unresolvedUrgent.length}`,\n    email_subject: `Bright Path Tutors — Daily Digest (${now.toLocaleDateString('en-PK', { timeZone: 'Asia/Karachi' })})`,\n    email_body: lines.join('\\n'),\n    total_eligible: eligible.length,\n    category_counts: counts,\n    urgent_open_count: unresolvedUrgent.length,\n    unresolved_complaints_count: unresolvedComplaints.length,\n    awaiting_review_count: reviewQueue.length,\n    failed_count: failedInPeriod.length,\n    average_response_minutes: avgResponseMinutes\n  }\n}];"
+      },
+      "id": "calculate-digest",
+      "name": "Calculate Digest from Live Sheet Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.should_send }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-should-send-digest",
+      "name": "IF Should Send Digest",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $vars.BPT_STAFF_EMAIL }}",
+        "subject": "={{ $json.email_subject }}",
+        "message": "={{ $json.email_body }}",
+        "options": {}
+      },
+      "id": "send-daily-digest",
+      "name": "Send Daily Digest",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1200,
+        220
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "name": "Gmail account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const d = $('Calculate Digest from Live Sheet Data').first().json;\nreturn [{\n  json: {\n    digest_id: d.digest_id,\n    period_start: d.period_start,\n    period_end: d.period_end,\n    sent_at: new Date().toISOString(),\n    status: 'Sent',\n    notes: d.notes\n  }\n}];"
+      },
+      "id": "prepare-digest-log",
+      "name": "Prepare Digest Log Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $vars.BPT_SPREADSHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Digest_Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "digest_id": "={{ $json.digest_id }}",
+            "period_start": "={{ $json.period_start }}",
+            "period_end": "={{ $json.period_end }}",
+            "sent_at": "={{ $json.sent_at }}",
+            "status": "={{ $json.status }}",
+            "notes": "={{ $json.notes }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "digest_id",
+              "displayName": "digest_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "period_start",
+              "displayName": "period_start",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "period_end",
+              "displayName": "period_end",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sent_at",
+              "displayName": "sent_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "notes",
+              "displayName": "notes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "append-digest-log",
+      "name": "Record Successful Digest",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1680,
+        220
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "name": "Google Sheets account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const d = $('Calculate Digest from Live Sheet Data').first().json;\nreturn [{\n  json: {\n    ok: true,\n    skipped: true,\n    digest_id: d.digest_id,\n    period_start: d.period_start,\n    period_end: d.period_end,\n    reason: d.skip_reason\n  }\n}];"
+      },
+      "id": "return-skipped-digest",
+      "name": "Return Skipped Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        440
+      ]
+    }
+  ],
+  "connections": {
+    "Weekday 10 AM Asia Karachi": {
+      "main": [
+        [
+          {
+            "node": "Read Inquiries for Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Inquiries for Digest": {
+      "main": [
+        [
+          {
+            "node": "Read Digest Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Digest Log": {
+      "main": [
+        [
+          {
+            "node": "Calculate Digest from Live Sheet Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Digest from Live Sheet Data": {
+      "main": [
+        [
+          {
+            "node": "IF Should Send Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Should Send Digest": {
+      "main": [
+        [
+          {
+            "node": "Send Daily Digest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Skipped Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Daily Digest": {
+      "main": [
+        [
+          {
+            "node": "Prepare Digest Log Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Digest Log Record": {
+      "main": [
+        [
+          {
+            "node": "Record Successful Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Karachi"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

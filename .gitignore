@@ -1,0 +1,15 @@
+﻿# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Credentials and private configuration
+credentials.json
+secrets/
+*.pem
+*.key
+
+# Temporary files
+*.log
+.DS_Store
+Thumbs.db

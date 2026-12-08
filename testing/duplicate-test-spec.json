@@ -1,0 +1,159 @@
+
+{
+  "specification": "Duplicate Detection Expanded Tests",
+  "version": "1.0",
+  "purpose": "Define expected duplicate-detection behavior before implementation changes.",
+  "rules": {
+    "sender": "Only compare inquiries from the same normalized email address.",
+    "timeWindowHours": 24,
+    "duplicateThreshold": "Require confident evidence that the inquiries have the same meaning.",
+    "uncertainCases": "Use REVIEW rather than automatically discarding an inquiry.",
+    "meaningfulChanges": "Changes to dates, weekdays, times, amounts, courses, or negation must not be automatically treated as duplicates."
+  },
+  "cases": [
+    {
+      "case_id": "D001",
+      "scenario": "Identical message",
+      "original": "I need information about Mathematics classes",
+      "current": "I need information about Mathematics classes",
+      "same_sender": true,
+      "hours_apart": 2,
+      "expected": "DUPLICATE"
+    },
+    {
+      "case_id": "D002",
+      "scenario": "Capitalization and punctuation changes",
+      "original": "Hello, I need information about Mathematics classes.",
+      "current": "HELLO I NEED INFORMATION ABOUT MATHEMATICS CLASSES",
+      "same_sender": true,
+      "hours_apart": 2,
+      "expected": "DUPLICATE"
+    },
+    {
+      "case_id": "D003",
+      "scenario": "Extra whitespace",
+      "original": "I need information about Mathematics classes",
+      "current": "I   need   information   about   Mathematics classes",
+      "same_sender": true,
+      "hours_apart": 2,
+      "expected": "DUPLICATE"
+    },
+    {
+      "case_id": "D004",
+      "scenario": "Appointment weekdays reversed",
+      "original": "I can attend Monday but not Tuesday",
+      "current": "I can attend Tuesday but not Monday",
+      "same_sender": true,
+      "hours_apart": 2,
+      "expected": "NEW"
+    },
+    {
+      "case_id": "D005",
+      "scenario": "Appointment date changed",
+      "original": "I am available on 12 December for the placement discussion",
+      "current": "I am available on 13 December for the placement discussion",
+      "same_sender": true,
+      "hours_apart": 2,
+      "expected": "NEW"
+    },
+    {
+      "case_id": "D006",
+      "scenario": "Fee amount changed",
+      "original": "Please tell me whether Mathematics costs 5000 rupees",
+      "current": "Please tell me whether Mathematics costs 5500 rupees",
+      "same_sender": true,
+      "hours_apart": 2,
+      "expected": "NEW"
+    },
+    {
+      "case_id": "D007",
+      "scenario": "Negation changes meaning",
+      "original": "I want to cancel my Mathematics class",
+      "current": "I do not want to cancel my Mathematics class",
+      "same_sender": true,
+      "hours_apart": 2,
+      "expected": "NEW"
+    },
+    {
+      "case_id": "D008",
+      "scenario": "Different sender, identical message",
+      "original": "I need information about Mathematics classes",
+      "current": "I need information about Mathematics classes",
+      "same_sender": false,
+      "hours_apart": 2,
+      "expected": "NEW"
+    },
+    {
+      "case_id": "D009",
+      "scenario": "Same sender outside 24-hour window",
+      "original": "I need information about Mathematics classes",
+      "current": "I need information about Mathematics classes",
+      "same_sender": true,
+      "hours_apart": 24.01,
+      "expected": "NEW"
+    },
+    {
+      "case_id": "D010",
+      "scenario": "Roman Urdu spelling variation",
+      "original": "Mujhe Mathematics ki fees batayein",
+      "current": "Mujhay Mathematics ki fees bata dein",
+      "same_sender": true,
+      "hours_apart": 2,
+      "expected": "REVIEW"
+    },
+    {
+      "case_id": "D011",
+      "scenario": "English and Roman Urdu equivalent",
+      "original": "Please tell me the Mathematics fees",
+      "current": "Mathematics ki fees bata dein please",
+      "same_sender": true,
+      "hours_apart": 2,
+      "expected": "REVIEW"
+    },
+    {
+      "case_id": "D012",
+      "scenario": "Similar wording but different subject",
+      "original": "I need information about Mathematics classes",
+      "current": "I need information about Physics classes",
+      "same_sender": true,
+      "hours_apart": 2,
+      "expected": "NEW"
+    },
+    {
+      "case_id": "D013",
+      "scenario": "Minor harmless wording change",
+      "original": "Please send me information about Mathematics classes",
+      "current": "Could you please send me information about Mathematics classes",
+      "same_sender": true,
+      "hours_apart": 2,
+      "expected": "DUPLICATE"
+    },
+    {
+      "case_id": "D014",
+      "scenario": "Invalid timestamp",
+      "original": "I need information about Mathematics classes",
+      "current": "I need information about Mathematics classes",
+      "same_sender": true,
+      "hours_apart": null,
+      "expected": "NEW"
+    },
+    {
+      "case_id": "D015",
+      "scenario": "Different course",
+      "original": "I want to enrol in Mathematics",
+      "current": "I want to enrol in English",
+      "same_sender": true,
+      "hours_apart": 2,
+      "expected": "NEW"
+    },
+    {
+      "case_id": "D016",
+      "scenario": "Identical message within 24 hours",
+      "original": "I would like to ask about admission",
+      "current": "I would like to ask about admission",
+      "same_sender": true,
+      "hours_apart": 23,
+      "expected": "DUPLICATE"
+    }
+  ]
+}

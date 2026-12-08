@@ -1,0 +1,326 @@
+{
+  "name": "02 - Bright Path - Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "workflow-error-trigger",
+      "name": "Workflow Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const e = $json || {};\nconst execution = e.execution && typeof e.execution === 'object' ? e.execution : {};\nconst workflow = e.workflow && typeof e.workflow === 'object' ? e.workflow : {};\nconst err = (execution.error && typeof execution.error === 'object' ? execution.error : null)\n  || (e.error && typeof e.error === 'object' ? e.error : {});\n\nfunction redactSecrets(text) {\n  return String(text || '')\n    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_API_KEY]')\n    .replace(/ya29\\.[0-9A-Za-z._-]+/g, '[REDACTED_OAUTH_TOKEN]')\n    .replace(/Bearer\\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')\n    .replace(/([?&](?:key|api_key|token|access_token|secret)=)[^&\\s]+/gi, '$1[REDACTED]')\n    .replace(/((?:password|passwd|secret|api_key|token)\\s*[:=]\\s*)[^\\s,;]+/gi, '$1[REDACTED]');\n}\n\nconst workflowName = String(workflow.name || execution.workflowName || 'Unknown workflow');\nconst workflowId = String(workflow.id || execution.workflowId || '');\nconst executionId = String(execution.id || '');\nconst executionUrl = String(execution.url || '');\nconst failedNode = String(execution.lastNodeExecuted || err.node?.name || 'Unknown node');\nconst rawMessage = err.message || e.message || 'Unspecified workflow error';\nconst rawStack = err.stack || '';\n\nconst errorMessage = redactSecrets(rawMessage).slice(0, 1000);\nconst errorStack = redactSecrets(rawStack).slice(0, 5000);\n\n// Extract related inquiry_id if available in payload or error context\nlet inquiryId = String(e.inquiry_id || execution.inquiry_id || '');\nif (!inquiryId) {\n  const match = `${rawMessage} ${rawStack}`.match(/BPT-\\d{14}-[A-Z0-9]+/i);\n  if (match) inquiryId = match[0];\n}\n\n// Deterministic severity classification (never AI-guessed)\nfunction classifySeverity(wfName, nodeName, msg) {\n  const wf = wfName.toLowerCase();\n  const node = nodeName.toLowerCase();\n  const m = msg.toLowerCase();\n\n  if (\n    node.includes('append final inquiry') ||\n    node.includes('append incomplete') ||\n    node.includes('append duplicate') ||\n    node.includes('read existing inquiries') ||\n    node.includes('normalize and validate')\n  ) {\n    return 'Critical';\n  }\n  if (\n    node.includes('send customer reply') ||\n    node.includes('send staff alert') ||\n    node.includes('classify with gemini') ||\n    node.includes('send daily digest') ||\n    m.includes('urgent') ||\n    m.includes('critical') ||\n    m.includes('complaint')\n  ) {\n    return 'High';\n  }\n  if (\n    wf.includes('digest') ||\n    node.includes('read inquiries') ||\n    node.includes('read digest') ||\n    node.includes('record successful digest') ||\n    m.includes('timeout') ||\n    m.includes('rate limit') ||\n    m.includes('503')\n  ) {\n    return 'Medium';\n  }\n  if (wf.includes('main intake')) {\n    return 'Critical';\n  }\n  return 'Low';\n}\n\nconst severity = classifySeverity(workflowName, failedNode, errorMessage);\nconst occurredAt = new Date().toISOString();\nconst errorId = `ERR-${occurredAt.replace(/[-:.TZ]/g, '').slice(0, 14)}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;\n\nreturn [{\n  json: {\n    error_id: errorId,\n    occurred_at: occurredAt,\n    workflow_name: workflowName,\n    workflow_id: workflowId,\n    execution_id: executionId,\n    execution_url: executionUrl,\n    failed_node: failedNode,\n    inquiry_id: inquiryId,\n    severity,\n    error_message: errorMessage,\n    error_stack: errorStack,\n    notification_status: 'Pending',\n    status: 'Needs staff attention'\n  }\n}];"
+      },
+      "id": "normalize-error",
+      "name": "Normalize Error Details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $vars.BPT_SPREADSHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Errors",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "error_id": "={{ $json.error_id }}",
+            "occurred_at": "={{ $json.occurred_at }}",
+            "workflow_name": "={{ $json.workflow_name }}",
+            "workflow_id": "={{ $json.workflow_id }}",
+            "execution_id": "={{ $json.execution_id }}",
+            "execution_url": "={{ $json.execution_url }}",
+            "failed_node": "={{ $json.failed_node }}",
+            "inquiry_id": "={{ $json.inquiry_id }}",
+            "severity": "={{ $json.severity }}",
+            "error_message": "={{ $json.error_message }}",
+            "error_stack": "={{ $json.error_stack }}",
+            "notification_status": "={{ $json.notification_status }}",
+            "status": "={{ $json.status }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "error_id",
+              "displayName": "error_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "occurred_at",
+              "displayName": "occurred_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "workflow_name",
+              "displayName": "workflow_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "workflow_id",
+              "displayName": "workflow_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "execution_id",
+              "displayName": "execution_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "execution_url",
+              "displayName": "execution_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "failed_node",
+              "displayName": "failed_node",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "inquiry_id",
+              "displayName": "inquiry_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "severity",
+              "displayName": "severity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error_message",
+              "displayName": "error_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error_stack",
+              "displayName": "error_stack",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "notification_status",
+              "displayName": "notification_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "append-error-log",
+      "name": "Append Error Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        720,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "name": "Google Sheets account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const base = $('Normalize Error Details').first().json;\nconst logOutput = $input.first()?.json || {};\nconst logFailed = Boolean(logOutput.error);\n\nconst subject = `[Bright Path] [${base.severity}] Workflow failure: ${base.workflow_name}`;\nconst lines = [\n  'A workflow execution failed and requires staff investigation.',\n  `Error ID: ${base.error_id}`,\n  `Severity: ${base.severity}`,\n  `Workflow: ${base.workflow_name}${base.workflow_id ? ' (' + base.workflow_id + ')' : ''}`,\n  `Failed Node: ${base.failed_node}`,\n  `Occurred At: ${base.occurred_at}`,\n  `Inquiry ID: ${base.inquiry_id || 'Not available'}`,\n  `Execution ID: ${base.execution_id || 'Not available'}`,\n  `Execution URL: ${base.execution_url || 'Not available'}`,\n  `Error Log Sheet Status: ${logFailed ? 'FAILED TO WRITE — inspect n8n execution history' : 'Recorded in Errors sheet'}`,\n  '',\n  `Error Summary: ${base.error_message}`\n];\n\nreturn [{\n  json: {\n    ...base,\n    error_log_status: logFailed ? 'Failed' : 'Logged',\n    error_log_error: logFailed ? String(logOutput.error?.message || logOutput.error) : '',\n    alert_subject: subject,\n    alert_body: lines.join('\\n')\n  }\n}];"
+      },
+      "id": "prepare-failure-alert",
+      "name": "Prepare Staff Failure Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $vars.BPT_STAFF_EMAIL }}",
+        "subject": "={{ $json.alert_subject }}",
+        "message": "={{ $json.alert_body }}",
+        "options": {}
+      },
+      "id": "notify-staff-error",
+      "name": "Notify Staff of Workflow Failure",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1200,
+        300
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "name": "Gmail account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const alertData = $('Prepare Staff Failure Alert').first().json;\nconst mailOutput = $input.first()?.json || {};\nconst mailFailed = Boolean(mailOutput.error);\n\nreturn [{\n  json: {\n    error_id: alertData.error_id,\n    occurred_at: alertData.occurred_at,\n    workflow_name: alertData.workflow_name,\n    failed_node: alertData.failed_node,\n    inquiry_id: alertData.inquiry_id,\n    severity: alertData.severity,\n    error_log_status: alertData.error_log_status,\n    notification_status: mailFailed ? 'Failed' : 'Sent',\n    notification_error: mailFailed ? String(mailOutput.error?.message || mailOutput.error) : '',\n    recursive_loop_prevented: true,\n    manual_recovery_required: mailFailed || alertData.error_log_status === 'Failed'\n  }\n}];"
+      },
+      "id": "finalize-error-handling",
+      "name": "Finalize Error Handling",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Workflow Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Error Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Error Details": {
+      "main": [
+        [
+          {
+            "node": "Append Error Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Error Log": {
+      "main": [
+        [
+          {
+            "node": "Prepare Staff Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Staff Failure Alert": {
+      "main": [
+        [
+          {
+            "node": "Notify Staff of Workflow Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Staff of Workflow Failure": {
+      "main": [
+        [
+          {
+            "node": "Finalize Error Handling",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Karachi"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
